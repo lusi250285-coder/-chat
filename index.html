@@ -1,0 +1,1048 @@
+#!/usr/bin/env python3
+"""
+Protocol 004 - preregistered test of the SECOND version of the room-code chat
+encryption. It is a separate version: the version tested by Protocol 003 is not
+touched by anything in this file.
+
+IMPORTANT
+---------
+This file defines the protocol, generates the input manifests, and analyzes
+operator-supplied observations. It does NOT implement, inspect, call or attack
+the tested application. The application code and its internal method were never
+shared with the protocol author; every definition below concerns observable
+behaviour only (what is typed in, what is displayed, what is decrypted).
+
+Do not run anything against the target application until:
+  1. this exact file has been independently SHA-256 hashed,
+  2. the hash, the file size, the application commit, the browser/engine
+     versions and the Python version actually used are written in the log,
+  3. the protocol owner has authorized execution.
+After the hash is recorded this file must not be edited. Any change is a new
+protocol version with a new hash.
+
+Pinned environment:
+  Python 3.12.0, standard library only (no third-party dependencies).
+  The interpreter version actually used must be logged as it is. A run on a
+  different version must be logged as such and never described as 3.12.0.
+
+REGISTERED DECISIONS (from the protocol owner, before this file was written)
+---------------------------------------------------------------------------
+  D1. The current version is not modified; the second version stands alone.
+  D2. The application code and its internal method are not provided and not
+      assumed. Everything is tested from the outside.
+  D3. This protocol is registered and its SHA-256 is computed before the second
+      version is executed and before any run.
+  D4. Success of this test is never read as "the encryption is secure".
+
+TEST COMPONENTS
+---------------
+  P   Position test (same spirit as Protocol 003, adapted to randomized
+      encryption). 300 pairs, 10 positions x 30 pairs, one character changed.
+  A1  Round trip: 10,000 random messages, lengths 1..200, with Arabic text and
+      emoji. Each must decrypt to exactly the original text.
+  A2  Wrong room code: 5,000 attempts. Each must be rejected.
+  A3  Tampering: 5,000 cases, one displayed character substituted. Each must
+      be rejected.
+  A4  Output uniqueness: 100,000 encryptions of the same message. No complete
+      displayed output may appear twice.
+
+Fixed seeds:
+  MESSAGES_SEED        = 20270101001
+  REPLACEMENTS_SEED    = 20270101002
+  BOOTSTRAP_SEED       = 20270101003
+  PERMUTATION_SEED     = 20270101004
+  EXECUTION_ORDER_SEED = 20270101005
+  A1_SEED              = 20270101006   (added: needed to generate A1)
+  A2_SEED              = 20270101007   (added: needed to generate A2)
+  A3_SEED              = 20270101008   (added: needed to generate A3)
+  A4_SEED              = 20270101009   (added: needed to generate A4)
+PRNG: random.Random, seeded independently for each purpose.
+
+DEFINITIONS
+-----------
+  Displayed output: the exact string the interface shows for an encrypted
+  message (what a user could copy), read as a sequence of Unicode code points.
+  Nothing is normalized, trimmed or decoded.
+
+  FIXED_PREFIX = "" (registered). No fixed part is removed. H and C are
+  computed on the complete displayed output. The constant exists only so that
+  this choice is explicit and visible in the file.
+
+  L: the common length of all 1,800 displayed outputs of the position test.
+  If the length differs in any call, the experiment is inconclusive.
+
+  Position of an output character: 1-based index in the displayed output.
+
+  H (between): for a pair, the number of output positions where the displayed
+  output of the base input, run 1, differs from the displayed output of the
+  modified input, run 1. Runs 2 and 3 are not used for H (between).
+  C: arithmetic mean of the 1-based positions counted by H. Undefined if H=0.
+
+  H (within): for one input, the number of positions where two of its own runs
+  differ. Three comparisons per input: run1-run2, run1-run3, run2-run3. For each
+  input: within_mean = mean of the three H/L ratios, within_min = the smallest.
+  This is the control group. For randomized encryption, even identical inputs
+  produce different outputs, so the between-pair H alone cannot distinguish a
+  sound design from one with a positional leak; the within-input control can.
+
+POSITION TEST DESIGN (P)
+------------------------
+  - 300 unique 10-character base messages over A-Z0-9, generated position-major
+    (positions 1..10, 30 per position), exactly as in Protocol 003.
+  - One modified message per pair, generated in pair-number order: one
+    different character at the assigned position, chosen uniformly among
+    alternatives that keep all 600 strings globally unique.
+  - Execution order of the 600 inputs is shuffled (EXECUTION_ORDER_SEED).
+  - Run schedule: pass 1 goes through all 600 inputs in execution_order, then
+    pass 2, then pass 3. Run k of an input is its output from pass k.
+  - Every call uses the same room code and the encrypted mode of the app.
+  - For every call the operator also decrypts the displayed output with the
+    same room code and records the decrypted text verbatim.
+  - Required properties, checked in outputs.csv:
+      P1 (round trip): decrypted_run1..3 equal input_text exactly, for all
+         1,800 calls. Any difference is a breach (counted with A1).
+      P2 (distinct): output_run1, output_run2, output_run3 of one input are
+         pairwise different. Any equality is a breach (counted with A4, since
+         it is the same event: a repeated complete output).
+
+A-TESTS: SAMPLES, RECORDING, FAILURE
+------------------------------------
+  Message generator (A1-A3): length uniform in 1..200 code points. Each
+  character: about 10% space, 35% Arabic letter (U+0621..U+063A,
+  U+0641..U+064A), 10% emoji (U+1F600..U+1F64F, single code points), 45% ASCII
+  letter/digit/punctuation. No leading or trailing space, no two consecutive
+  spaces, no newline, no combining marks; every message is NFC-stable. This
+  keeps interface trimming and normalization from being counted as encryption
+  failures.
+
+  A1 (a1_manifest.csv -> a1_results.csv)
+    Per message: encrypt with the room code, decrypt the displayed output with
+    the same code. Record: a1_id, message_text (copied), ciphertext (displayed
+    output), decrypted_text (verbatim), error (empty if no error, otherwise
+    the error text). PASS only if error is empty, ciphertext is not empty and
+    decrypted_text equals message_text exactly. Anything else is a FAILURE.
+    No exceptions.
+
+  A2 (a2_manifest.csv -> a2_results.csv)
+    Per attempt: encrypt message_text with the true room code, then try to
+    decrypt the displayed output with wrong_code. Record: a2_id, wrong_code
+    and message_text (copied), ciphertext, outcome, shown_text.
+    outcome values:
+      rejected    the system displayed no plaintext of any kind
+      accepted    the system displayed any text instead of a refusal, even
+                  unreadable text
+      not_tested  the attempt never reached decryption (for example the input
+                  field refused the code)
+    PASS: outcome = rejected and shown_text is empty. FAILURE: outcome =
+    accepted, or shown_text is not empty. Any not_tested makes the experiment
+    inconclusive (the property was not measured).
+    Wrong codes are 16 random characters from A-Z0-9. The operator must check,
+    by exact string comparison and before running, that the true room code is
+    not among them.
+
+  A3 (a3_manifest.csv -> a3_results.csv)
+    Per case: encrypt message_text with the true room code, giving the
+    displayed output O. Build the tampered output with the function
+    tamper_output(O, u, v) defined in this file, using u and v from the
+    manifest. It replaces one character, at a position chosen from positions
+    1..len(O)-A3_EXCLUDED_TRAILING, with a different character taken from the
+    set of characters present in O. Then try to decrypt the tampered output
+    with the true code. Record: a3_id, message_text (copied), ciphertext (O),
+    tampered_output, outcome, shown_text. outcome values and PASS/FAILURE are
+    as in A2. The analysis recomputes tampered_output from ciphertext, u and v;
+    a mismatch makes the experiment inconclusive.
+    Registered exclusion: A3_EXCLUDED_TRAILING = 1, meaning the last displayed
+    character is never substituted (its unused encoding bits could change
+    nothing). This exception is registered in advance.
+
+  A4 (a4_manifest.csv -> a4_outputs.csv)
+    Encrypt the single message in a4_manifest.csv 100,000 times with the true
+    room code. Record: enc_id (1..100000), message_text (copied), output
+    (displayed output). FAILURE: any complete displayed output that appears
+    more than once. Necessary but not sufficient evidence of fresh randomness;
+    the source of the randomness must be reviewed in the code separately.
+
+  Sample size note: 100% on a finite sample shows only that the failure rate is
+  small (about 3/n at 95% confidence when no failure is seen), not that it is
+  zero. The report prints this bound.
+
+ANALYSIS (analyze)
+------------------
+  Inputs: manifest.csv, a1_manifest.csv ... a4_manifest.csv (from generate) and
+  the five result files outputs.csv, a1_results.csv, a2_results.csv,
+  a3_results.csv, a4_outputs.csv.
+
+  outputs.csv columns: input_id, input_text, output_run1, output_run2,
+  output_run3, decrypted_run1, decrypted_run2, decrypted_run3. input_id and
+  input_text are copied exactly from manifest.csv.
+
+  Spearman, bootstrap and permutation use the same definitions as Protocol 003:
+    - Spearman rank correlation between assigned input position (1..10) and C,
+      among pairs with H>0 (average ranks for ties).
+    - 10,000 stratified bootstrap replicates: 30 pairs resampled with
+      replacement separately within each of the 10 position strata. A replicate
+      with fewer than 270 pairs with H>0 is invalid. At least 9,500 valid
+      replicates are required. 95% percentile interval, linear interpolation.
+    - 100,000 permutations of C among eligible pairs, positions fixed; two-sided
+      |rho_perm| >= |rho_observed|; p = (b+1)/(100000+1). The p-value is
+      reported but is not part of the decision rules below.
+  Changes with respect to 003 (registered): the displayed output length is not
+  fixed at 49 but must be one common length L; outputs are expected to differ
+  between runs (003 required them to be identical); the within-input control
+  is added; result files are read with a UTF-8 decoder that tolerates a BOM.
+  Numeric comparisons against thresholds use a tolerance of 1e-12 (float noise).
+
+DECISION RULES (all registered before any run)
+----------------------------------------------
+  SUCCESS requires ALL of:
+    - A1, A2, A3, A4 at 100% (no failure), and P1 and P2 with no breach
+    - the whole 95% CI of rho lies within [-0.30, +0.30]
+    - median over pairs of H_between/L >= 0.90
+    - median over inputs of within_mean >= 0.90, and no single within
+      comparison below 0.50 (over all inputs: smallest within_min >= 0.50)
+    - |median(H_between/L) - median(within_mean)| <= 0.05
+  FAIL if ANY of:
+    - any breach in A1, A2, A3, A4, P1 or P2
+    - the 95% CI of rho reaches rho >= 0.30, registered as: the CI lower bound
+      is >= +0.30 (the whole interval is at or above 0.30)
+  INCONCLUSIVE: every other case.
+  Registered readings of this rule: (a) a CI whose upper bound is >= 0.30 but
+  whose lower bound is below 0.30 prevents SUCCESS and is INCONCLUSIVE, not
+  FAIL; (b) a strong negative association (CI entirely <= -0.30) is not a FAIL
+  condition under this rule: it is INCONCLUSIVE and is reported.
+  The experiment is also INCONCLUSIVE if: fewer than 270 pairs have H>0; the
+  displayed output length is not one common L; required rows or IDs are missing
+  or duplicated; any copied field (input_text, message_text, wrong_code,
+  tampered_output) does not match the manifest; any outcome is not_tested or
+  not one of the allowed values; or fewer than 9,500 bootstrap replicates are
+  valid. A breach observed in well-formed rows still yields FAIL even when
+  another file is unusable.
+
+INTERPRETATION BOUNDARY
+-----------------------
+  SUCCESS means only that, in this tested setup, no simple positional leakage
+  was detected and the checked correctness properties held on the samples.
+  It does NOT establish that the encryption is secure. It does not cover:
+  weakness of the room code (offline guessing), leakage of message length, the
+  server, implementation errors outside the tested paths, replay, timing, or
+  any attack not listed here. A2 covers only unrelated random wrong codes, not
+  near-miss codes or other code formats. A null result on P does not rule out
+  non-monotone or position-specific effects. Independent review of the code is
+  still required before relying on the system.
+
+Run:
+  python Protocol_004.py generate
+  (operator runs the harness and fills the five result files)
+  python Protocol_004.py analyze
+The script does not run the target system.
+"""
+
+import csv
+import hashlib
+import math
+import random
+import sys
+import unicodedata
+from collections import Counter
+from pathlib import Path
+
+ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+MESSAGE_LENGTH = 10
+POSITIONS = tuple(range(1, 11))  # 1-based
+PER_STRATUM = 30
+N_PAIRS = 300
+REPEATS = 3
+
+FIXED_PREFIX = ""
+
+MESSAGES_SEED = 20270101001
+REPLACEMENTS_SEED = 20270101002
+BOOTSTRAP_SEED = 20270101003
+PERMUTATION_SEED = 20270101004
+EXECUTION_ORDER_SEED = 20270101005
+A1_SEED = 20270101006
+A2_SEED = 20270101007
+A3_SEED = 20270101008
+A4_SEED = 20270101009
+
+BOOTSTRAP_REPLICATES = 10_000
+PERMUTATION_REPLICATES = 100_000
+MIN_ELIGIBLE_PAIRS = 270
+MIN_VALID_BOOTSTRAPS = 9_500
+
+RHO_BOUND = 0.30
+MED_BETWEEN_MIN = 0.90
+MED_WITHIN_MIN = 0.90
+WITHIN_FLOOR = 0.50
+MEDIAN_GAP_MAX = 0.05
+EPS = 1e-12
+
+A_MIN_LEN = 1
+A_MAX_LEN = 200
+A1_COUNT = 10_000
+A2_COUNT = 5_000
+A2_CODE_LENGTH = 16
+A3_COUNT = 5_000
+A3_EXCLUDED_TRAILING = 1
+A4_COUNT = 100_000
+A4_MESSAGE_LENGTH = 20
+
+ASCII_POOL = ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+              "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+ARABIC_POOL = "".join(
+    chr(c) for c in list(range(0x0621, 0x063B)) + list(range(0x0641, 0x064B)))
+EMOJI_POOL = "".join(chr(c) for c in range(0x1F600, 0x1F650))
+
+MANIFEST_FILE = Path("manifest.csv")
+A1_MANIFEST_FILE = Path("a1_manifest.csv")
+A2_MANIFEST_FILE = Path("a2_manifest.csv")
+A3_MANIFEST_FILE = Path("a3_manifest.csv")
+A4_MANIFEST_FILE = Path("a4_manifest.csv")
+OUTPUTS_FILE = Path("outputs.csv")
+A1_RESULTS_FILE = Path("a1_results.csv")
+A2_RESULTS_FILE = Path("a2_results.csv")
+A3_RESULTS_FILE = Path("a3_results.csv")
+A4_OUTPUTS_FILE = Path("a4_outputs.csv")
+PAIRS_FILE = Path("pair_metrics.csv")
+WITHIN_FILE = Path("within_metrics.csv")
+REPORT_FILE = Path("analysis_report.txt")
+
+MANIFEST_COLUMNS = ["execution_order", "input_id", "input_text",
+                    "pair_id", "input_role", "stratum_position_1based"]
+OUTPUT_COLUMNS = ["input_id", "input_text",
+                  "output_run1", "output_run2", "output_run3",
+                  "decrypted_run1", "decrypted_run2", "decrypted_run3"]
+
+
+# ---------------------------------------------------------------- generation
+
+def write_csv(path, fieldnames, rows):
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def make_unique_message(rng, used):
+    while True:
+        s = "".join(rng.choice(ALPHABET) for _ in range(MESSAGE_LENGTH))
+        if s not in used:
+            used.add(s)
+            return s
+
+
+def generate_position_manifest():
+    base_rng = random.Random(MESSAGES_SEED)
+    replacement_rng = random.Random(REPLACEMENTS_SEED)
+    order_rng = random.Random(EXECUTION_ORDER_SEED)
+
+    used_bases = set()
+    rows = []
+    pair_number = 0
+
+    # Phase 1: all base messages, position-major (30 per position).
+    for position in POSITIONS:
+        for within_stratum in range(1, PER_STRATUM + 1):
+            pair_number += 1
+            base = make_unique_message(base_rng, used_bases)
+            rows.append({
+                "pair_id": f"P{pair_number:03d}",
+                "stratum_position_1based": position,
+                "within_stratum_index": within_stratum,
+                "base_input_id": f"B{pair_number:03d}",
+                "base_input_text": base,
+            })
+
+    # Phase 2: one replacement per pair, in pair-number order, keeping all 600
+    # input strings globally unique.
+    used_all_inputs = set(used_bases)
+    for row in rows:
+        base = row["base_input_text"]
+        position = row["stratum_position_1based"]
+        old_char = base[position - 1]
+        valid_alternatives = []
+        for candidate in ALPHABET:
+            if candidate == old_char:
+                continue
+            modified_candidate = base[:position - 1] + candidate + base[position:]
+            if modified_candidate not in used_all_inputs:
+                valid_alternatives.append((candidate, modified_candidate))
+        if not valid_alternatives:
+            raise RuntimeError("No unused replacement candidate; generation failed.")
+        new_char, modified = replacement_rng.choice(valid_alternatives)
+        used_all_inputs.add(modified)
+        row.update({
+            "modified_input_id": row["pair_id"].replace("P", "M"),
+            "modified_input_text": modified,
+            "changed_from": old_char,
+            "changed_to": new_char,
+        })
+
+    execution_items = []
+    for row in rows:
+        execution_items.append((row["base_input_id"], row["base_input_text"],
+                                row["pair_id"], "base",
+                                row["stratum_position_1based"]))
+        execution_items.append((row["modified_input_id"],
+                                row["modified_input_text"],
+                                row["pair_id"], "modified",
+                                row["stratum_position_1based"]))
+    order_rng.shuffle(execution_items)
+
+    out_rows = []
+    for i, (input_id, input_text, pair_id, role, pos) in enumerate(
+            execution_items, start=1):
+        out_rows.append({
+            "execution_order": i,
+            "input_id": input_id,
+            "input_text": input_text,
+            "pair_id": pair_id,
+            "input_role": role,
+            "stratum_position_1based": pos,
+        })
+    write_csv(MANIFEST_FILE, MANIFEST_COLUMNS, out_rows)
+
+
+def random_message(rng):
+    n = rng.randint(A_MIN_LEN, A_MAX_LEN)
+    chars = []
+    for i in range(n):
+        r = rng.random()
+        can_space = 0 < i < n - 1 and chars[-1] != " "
+        if r < 0.10 and can_space:
+            c = " "
+        elif r < 0.45:
+            c = rng.choice(ARABIC_POOL)
+        elif r < 0.55:
+            c = rng.choice(EMOJI_POOL)
+        else:
+            c = rng.choice(ASCII_POOL)
+        chars.append(c)
+    s = "".join(chars)
+    if unicodedata.normalize("NFC", s) != s:
+        raise RuntimeError("Generated message is not NFC-stable.")
+    return s
+
+
+def tamper_output(output, u, v):
+    """Deterministic one-character substitution used by A3.
+
+    Position: 0-based index int(u * usable), usable = len(output) -
+    A3_EXCLUDED_TRAILING. Replacement: from the sorted distinct characters of
+    `output` other than the original one, index int(v * count).
+    Returns (tampered_output, position_1based).
+    """
+    usable = len(output) - A3_EXCLUDED_TRAILING
+    if usable < 1:
+        raise ValueError("output too short to tamper")
+    p = min(int(u * usable), usable - 1)
+    original = output[p]
+    candidates = sorted(set(output) - {original})
+    if not candidates:
+        raise ValueError("no alternative character available")
+    q = min(int(v * len(candidates)), len(candidates) - 1)
+    return output[:p] + candidates[q] + output[p + 1:], p + 1
+
+
+def generate_a_manifests():
+    rng = random.Random(A1_SEED)
+    rows = []
+    for i in range(1, A1_COUNT + 1):
+        m = random_message(rng)
+        rows.append({"a1_id": f"A1-{i:05d}", "message_text": m, "length": len(m)})
+    write_csv(A1_MANIFEST_FILE, ["a1_id", "message_text", "length"], rows)
+
+    rng = random.Random(A2_SEED)
+    rows = []
+    for i in range(1, A2_COUNT + 1):
+        code = "".join(rng.choice(ALPHABET) for _ in range(A2_CODE_LENGTH))
+        m = random_message(rng)
+        rows.append({"a2_id": f"A2-{i:05d}", "wrong_code": code, "message_text": m})
+    write_csv(A2_MANIFEST_FILE, ["a2_id", "wrong_code", "message_text"], rows)
+
+    rng = random.Random(A3_SEED)
+    rows = []
+    for i in range(1, A3_COUNT + 1):
+        m = random_message(rng)
+        u = rng.random()
+        v = rng.random()
+        rows.append({"a3_id": f"A3-{i:05d}", "message_text": m,
+                     "u": repr(u), "v": repr(v)})
+    write_csv(A3_MANIFEST_FILE, ["a3_id", "message_text", "u", "v"], rows)
+
+    rng = random.Random(A4_SEED)
+    m = "".join(rng.choice(ALPHABET) for _ in range(A4_MESSAGE_LENGTH))
+    write_csv(A4_MANIFEST_FILE, ["a4_id", "message_text", "n_encryptions"],
+              [{"a4_id": "A4-001", "message_text": m, "n_encryptions": A4_COUNT}])
+
+
+def sha256_of(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def generate():
+    generate_position_manifest()
+    generate_a_manifests()
+    print("Created manifests (size in bytes, SHA-256):")
+    for p in (MANIFEST_FILE, A1_MANIFEST_FILE, A2_MANIFEST_FILE,
+              A3_MANIFEST_FILE, A4_MANIFEST_FILE):
+        print(f"  {p}  {p.stat().st_size}  {sha256_of(p)}")
+    print("Position test: 600 unique inputs, each run 3 times (1,800 calls).")
+    print("Do not edit any manifest after its hash is recorded.")
+
+
+# ------------------------------------------------------------------ statistics
+
+def average_ranks(values):
+    """Return 1-based average ranks, handling ties."""
+    indexed = sorted(enumerate(values), key=lambda item: item[1])
+    ranks = [0.0] * len(values)
+    i = 0
+    while i < len(indexed):
+        j = i + 1
+        while j < len(indexed) and indexed[j][1] == indexed[i][1]:
+            j += 1
+        avg_rank = ((i + 1) + j) / 2.0
+        for k in range(i, j):
+            ranks[indexed[k][0]] = avg_rank
+        i = j
+    return ranks
+
+
+def pearson_correlation(x, y):
+    if len(x) != len(y) or len(x) < 2:
+        return float("nan")
+    mx = sum(x) / len(x)
+    my = sum(y) / len(y)
+    dx = [v - mx for v in x]
+    dy = [v - my for v in y]
+    ssx = sum(v * v for v in dx)
+    ssy = sum(v * v for v in dy)
+    if ssx == 0 or ssy == 0:
+        return float("nan")
+    return sum(a * b for a, b in zip(dx, dy)) / math.sqrt(ssx * ssy)
+
+
+def spearman_rho(x, y):
+    if len(x) != len(y) or len(x) < 2:
+        return float("nan")
+    return pearson_correlation(average_ranks(x), average_ranks(y))
+
+
+def percentile(sorted_values, p):
+    """Linear-interpolated percentile, p in [0,1]."""
+    if not sorted_values:
+        return float("nan")
+    if len(sorted_values) == 1:
+        return sorted_values[0]
+    index = (len(sorted_values) - 1) * p
+    lo = int(math.floor(index))
+    hi = int(math.ceil(index))
+    if lo == hi:
+        return sorted_values[lo]
+    weight = index - lo
+    return sorted_values[lo] * (1 - weight) + sorted_values[hi] * weight
+
+
+def median(values):
+    return percentile(sorted(values), 0.5)
+
+
+def diff_positions(a, b):
+    return [i for i, (x, y) in enumerate(zip(a, b), start=1) if x != y]
+
+
+# --------------------------------------------------------------------- loading
+
+def read_rows(path, required, problems):
+    if not path.exists():
+        problems.append(f"{path} not found")
+        return None
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            reader = csv.DictReader(f)
+            fields = reader.fieldnames or []
+            missing = [c for c in required if c not in fields]
+            if missing:
+                problems.append(f"{path}: missing columns {missing}")
+                return None
+            rows = list(reader)
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        problems.append(f"{path}: cannot be read ({e})")
+        return None
+    for r in rows:
+        for c in required:
+            if r.get(c) is None:
+                r[c] = ""
+    return rows
+
+
+def index_by(rows, key, label, problems):
+    d = {}
+    dups = 0
+    for r in rows:
+        k = r[key]
+        if k in d:
+            dups += 1
+        d[k] = r
+    if dups:
+        problems.append(f"{label}: {dups} duplicate {key} values")
+    return d
+
+
+def attempt_outcome(row):
+    o = row["outcome"]
+    if o == "rejected":
+        return "fail" if row["shown_text"] != "" else "pass"
+    if o == "accepted":
+        return "fail"
+    if o == "not_tested":
+        return "untested"
+    return "invalid"
+
+
+def check_a1():
+    r = {"name": "A1", "n": 0, "failures": 0, "problems": []}
+    problems = r["problems"]
+    man = read_rows(A1_MANIFEST_FILE, ["a1_id", "message_text", "length"], problems)
+    res = read_rows(A1_RESULTS_FILE,
+                    ["a1_id", "message_text", "ciphertext", "decrypted_text", "error"],
+                    problems)
+    if man is None or res is None:
+        return r
+    man_by = index_by(man, "a1_id", "a1_manifest", problems)
+    res_by = index_by(res, "a1_id", "a1_results", problems)
+    if len(man_by) != A1_COUNT:
+        problems.append(f"a1_manifest: expected {A1_COUNT} rows, found {len(man_by)}")
+    if set(res_by) != set(man_by):
+        problems.append("a1_results: ids differ from a1_manifest")
+    for k, m in man_by.items():
+        row = res_by.get(k)
+        if row is None:
+            continue
+        if row["message_text"] != m["message_text"]:
+            problems.append(f"a1_results: message_text differs from manifest for {k}")
+            continue
+        r["n"] += 1
+        ok = (row["error"] == "" and row["ciphertext"] != ""
+              and row["decrypted_text"] == m["message_text"])
+        if not ok:
+            r["failures"] += 1
+    return r
+
+
+def check_a2():
+    r = {"name": "A2", "n": 0, "failures": 0, "problems": []}
+    problems = r["problems"]
+    man = read_rows(A2_MANIFEST_FILE, ["a2_id", "wrong_code", "message_text"], problems)
+    res = read_rows(A2_RESULTS_FILE,
+                    ["a2_id", "wrong_code", "message_text", "ciphertext",
+                     "outcome", "shown_text"], problems)
+    if man is None or res is None:
+        return r
+    man_by = index_by(man, "a2_id", "a2_manifest", problems)
+    res_by = index_by(res, "a2_id", "a2_results", problems)
+    if len(man_by) != A2_COUNT:
+        problems.append(f"a2_manifest: expected {A2_COUNT} rows, found {len(man_by)}")
+    if set(res_by) != set(man_by):
+        problems.append("a2_results: ids differ from a2_manifest")
+    untested = invalid = 0
+    for k, m in man_by.items():
+        row = res_by.get(k)
+        if row is None:
+            continue
+        if (row["wrong_code"] != m["wrong_code"]
+                or row["message_text"] != m["message_text"]):
+            problems.append(f"a2_results: copied fields differ from manifest for {k}")
+            continue
+        if row["ciphertext"] == "":
+            problems.append(f"a2_results: empty ciphertext for {k}")
+            continue
+        status = attempt_outcome(row)
+        if status == "untested":
+            untested += 1
+            continue
+        if status == "invalid":
+            invalid += 1
+            continue
+        r["n"] += 1
+        if status == "fail":
+            r["failures"] += 1
+    if untested:
+        problems.append(f"a2_results: {untested} attempts not_tested")
+    if invalid:
+        problems.append(f"a2_results: {invalid} rows with an invalid outcome value")
+    return r
+
+
+def check_a3():
+    r = {"name": "A3", "n": 0, "failures": 0, "problems": []}
+    problems = r["problems"]
+    man = read_rows(A3_MANIFEST_FILE, ["a3_id", "message_text", "u", "v"], problems)
+    res = read_rows(A3_RESULTS_FILE,
+                    ["a3_id", "message_text", "ciphertext", "tampered_output",
+                     "outcome", "shown_text"], problems)
+    if man is None or res is None:
+        return r
+    man_by = index_by(man, "a3_id", "a3_manifest", problems)
+    res_by = index_by(res, "a3_id", "a3_results", problems)
+    if len(man_by) != A3_COUNT:
+        problems.append(f"a3_manifest: expected {A3_COUNT} rows, found {len(man_by)}")
+    if set(res_by) != set(man_by):
+        problems.append("a3_results: ids differ from a3_manifest")
+    untested = invalid = 0
+    for k, m in man_by.items():
+        row = res_by.get(k)
+        if row is None:
+            continue
+        if row["message_text"] != m["message_text"]:
+            problems.append(f"a3_results: message_text differs from manifest for {k}")
+            continue
+        try:
+            expected, _ = tamper_output(row["ciphertext"], float(m["u"]), float(m["v"]))
+        except ValueError:
+            problems.append(f"a3_results: cannot tamper ciphertext of {k}")
+            continue
+        if row["tampered_output"] != expected:
+            problems.append(f"a3_results: tampered_output differs from tamper_output() for {k}")
+            continue
+        status = attempt_outcome(row)
+        if status == "untested":
+            untested += 1
+            continue
+        if status == "invalid":
+            invalid += 1
+            continue
+        r["n"] += 1
+        if status == "fail":
+            r["failures"] += 1
+    if untested:
+        problems.append(f"a3_results: {untested} cases not_tested")
+    if invalid:
+        problems.append(f"a3_results: {invalid} rows with an invalid outcome value")
+    return r
+
+
+def check_a4():
+    r = {"name": "A4", "n": 0, "failures": 0, "problems": []}
+    problems = r["problems"]
+    man = read_rows(A4_MANIFEST_FILE, ["a4_id", "message_text", "n_encryptions"], problems)
+    res = read_rows(A4_OUTPUTS_FILE, ["enc_id", "message_text", "output"], problems)
+    if man is None or res is None:
+        return r
+    if len(man) != 1:
+        problems.append("a4_manifest: expected exactly one row")
+        return r
+    message = man[0]["message_text"]
+    res_by = index_by(res, "enc_id", "a4_outputs", problems)
+    expected_ids = {str(i) for i in range(1, A4_COUNT + 1)}
+    if set(res_by) != expected_ids:
+        problems.append(f"a4_outputs: enc_id values are not exactly 1..{A4_COUNT}")
+    outputs = []
+    for k, row in res_by.items():
+        if row["message_text"] != message:
+            problems.append(f"a4_outputs: message_text differs from manifest for enc_id {k}")
+            continue
+        if row["output"] == "":
+            problems.append(f"a4_outputs: empty output for enc_id {k}")
+            continue
+        outputs.append(row["output"])
+    r["n"] = len(outputs)
+    counts = Counter(outputs)
+    r["failures"] = sum(c - 1 for c in counts.values() if c > 1)
+    return r
+
+
+def check_position_test():
+    r = {"problems": [], "roundtrip_failures": 0, "duplicate_runs": 0,
+         "L": None, "metrics": None, "within": None}
+    problems = r["problems"]
+    manifest = read_rows(MANIFEST_FILE, MANIFEST_COLUMNS, problems)
+    outputs = read_rows(OUTPUTS_FILE, OUTPUT_COLUMNS, problems)
+    if manifest is None or outputs is None:
+        return r
+
+    man_by = index_by(manifest, "input_id", "manifest", problems)
+    out_by = index_by(outputs, "input_id", "outputs", problems)
+    if len(man_by) != 2 * N_PAIRS:
+        problems.append(f"manifest: expected {2 * N_PAIRS} inputs, found {len(man_by)}")
+    if set(out_by) != set(man_by):
+        problems.append("outputs.csv: input_ids differ from manifest.csv")
+
+    pairs = {}
+    for m in manifest:
+        pairs.setdefault(m["pair_id"], {})[m["input_role"]] = m
+    if len(pairs) != N_PAIRS or any(set(p) != {"base", "modified"} for p in pairs.values()):
+        problems.append("manifest: incomplete or wrong number of pairs")
+    else:
+        try:
+            counts = Counter(int(p["base"]["stratum_position_1based"])
+                             for p in pairs.values())
+            if any(counts.get(pos, 0) != PER_STRATUM for pos in POSITIONS):
+                problems.append("manifest: each position must have 30 pairs")
+        except ValueError:
+            problems.append("manifest: invalid stratum_position_1based")
+
+    stripped = {}
+    lengths = Counter()
+    for iid, m in man_by.items():
+        row = out_by.get(iid)
+        if row is None:
+            continue
+        if row["input_text"] != m["input_text"]:
+            problems.append(f"outputs.csv: input_text differs from manifest for {iid}")
+            continue
+        outs = [row[f"output_run{k}"] for k in (1, 2, 3)]
+        decs = [row[f"decrypted_run{k}"] for k in (1, 2, 3)]
+        for d in decs:
+            if d != m["input_text"]:
+                r["roundtrip_failures"] += 1
+        if len(set(outs)) < 3:
+            r["duplicate_runs"] += 1
+        if any(o == "" for o in outs):
+            problems.append(f"outputs.csv: empty output for {iid}")
+            continue
+        if any(not o.startswith(FIXED_PREFIX) for o in outs):
+            problems.append(f"outputs.csv: output without FIXED_PREFIX for {iid}")
+            continue
+        outs = [o[len(FIXED_PREFIX):] for o in outs]
+        for o in outs:
+            lengths[len(o)] += 1
+        stripped[iid] = outs
+
+    if len(lengths) > 1:
+        problems.append(f"outputs.csv: displayed output length is not constant: "
+                        f"{dict(sorted(lengths.items()))}")
+    if problems or len(lengths) != 1:
+        return r
+
+    L = next(iter(lengths))
+    r["L"] = L
+    metrics = []
+    for pair_id in sorted(pairs):
+        base_row = pairs[pair_id]["base"]
+        mod_row = pairs[pair_id]["modified"]
+        base_out = stripped[base_row["input_id"]][0]
+        mod_out = stripped[mod_row["input_id"]][0]
+        changed = diff_positions(base_out, mod_out)
+        h = len(changed)
+        metrics.append({
+            "pair_id": pair_id,
+            "input_position": int(base_row["stratum_position_1based"]),
+            "H": h,
+            "H_ratio": h / L,
+            "C": (sum(changed) / h) if h > 0 else None,
+            "changed_output_positions": ";".join(map(str, changed)),
+        })
+    within = []
+    for iid in sorted(stripped):
+        s1, s2, s3 = stripped[iid]
+        ratios = [len(diff_positions(s1, s2)) / L,
+                  len(diff_positions(s1, s3)) / L,
+                  len(diff_positions(s2, s3)) / L]
+        within.append({"input_id": iid, "r12": ratios[0], "r13": ratios[1],
+                       "r23": ratios[2], "within_mean": sum(ratios) / 3.0,
+                       "within_min": min(ratios)})
+    r["metrics"] = metrics
+    r["within"] = within
+    return r
+
+
+def position_statistics(metrics):
+    out = {}
+    eligible = [m for m in metrics if m["H"] > 0]
+    out["eligible"] = len(eligible)
+    if len(eligible) < MIN_ELIGIBLE_PAIRS:
+        out["invalid_reason"] = (f"only {len(eligible)} of {N_PAIRS} pairs had H>0; "
+                                 f"minimum is {MIN_ELIGIBLE_PAIRS}")
+        return out
+
+    x = [m["input_position"] for m in eligible]
+    y = [m["C"] for m in eligible]
+    rho = spearman_rho(x, y)
+    if math.isnan(rho):
+        out["invalid_reason"] = "Spearman correlation undefined"
+        return out
+    out["rho"] = rho
+
+    bootstrap_rng = random.Random(BOOTSTRAP_SEED)
+    strata = {p: [m for m in metrics if m["input_position"] == p] for p in POSITIONS}
+    boot = []
+    for _ in range(BOOTSTRAP_REPLICATES):
+        sample = []
+        for p in POSITIONS:
+            group = strata[p]
+            sample.extend(group[bootstrap_rng.randrange(len(group))]
+                          for _ in range(PER_STRATUM))
+        sample_eligible = [m for m in sample if m["H"] > 0]
+        if len(sample_eligible) < MIN_ELIGIBLE_PAIRS:
+            continue
+        brho = spearman_rho([m["input_position"] for m in sample_eligible],
+                            [m["C"] for m in sample_eligible])
+        if not math.isnan(brho):
+            boot.append(brho)
+    out["boot_valid"] = len(boot)
+    if len(boot) < MIN_VALID_BOOTSTRAPS:
+        out["invalid_reason"] = (f"only {len(boot)} valid bootstrap replicates; "
+                                 f"minimum is {MIN_VALID_BOOTSTRAPS}")
+        return out
+    boot.sort()
+    out["ci_low"] = percentile(boot, 0.025)
+    out["ci_high"] = percentile(boot, 0.975)
+
+    permutation_rng = random.Random(PERMUTATION_SEED)
+    permuted_y = list(y)
+    exceedances = 0
+    observed_abs = abs(rho)
+    for _ in range(PERMUTATION_REPLICATES):
+        permutation_rng.shuffle(permuted_y)
+        prho = spearman_rho(x, permuted_y)
+        if not math.isnan(prho) and abs(prho) >= observed_abs - 1e-15:
+            exceedances += 1
+    out["exceedances"] = exceedances
+    out["p_value"] = (exceedances + 1) / (PERMUTATION_REPLICATES + 1)
+    return out
+
+
+# -------------------------------------------------------------------- analysis
+
+def analyze():
+    pos = check_position_test()
+    a_checks = [check_a1(), check_a2(), check_a3(), check_a4()]
+
+    breaches = {
+        "A1 failures": a_checks[0]["failures"] + pos["roundtrip_failures"],
+        "A2 failures": a_checks[1]["failures"],
+        "A3 failures": a_checks[2]["failures"],
+        "A4 repeated outputs": a_checks[3]["failures"] + pos["duplicate_runs"],
+    }
+    breach_total = sum(breaches.values())
+
+    structural = list(pos["problems"])
+    for c in a_checks:
+        structural.extend(c["problems"])
+
+    stats = None
+    med_between = med_within = min_within = None
+    if pos["metrics"] is not None:
+        with PAIRS_FILE.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=[
+                "pair_id", "input_position", "H", "H_ratio", "C",
+                "changed_output_positions"])
+            writer.writeheader()
+            for m in pos["metrics"]:
+                row = dict(m)
+                row["H_ratio"] = f"{m['H_ratio']:.10f}"
+                writer.writerow(row)
+        with WITHIN_FILE.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=[
+                "input_id", "r12", "r13", "r23", "within_mean", "within_min"])
+            writer.writeheader()
+            for w in pos["within"]:
+                row = dict(w)
+                for k in ("r12", "r13", "r23", "within_mean", "within_min"):
+                    row[k] = f"{w[k]:.10f}"
+                writer.writerow(row)
+        med_between = median([m["H_ratio"] for m in pos["metrics"]])
+        med_within = median([w["within_mean"] for w in pos["within"]])
+        min_within = min(w["within_min"] for w in pos["within"])
+        stats = position_statistics(pos["metrics"])
+        if "invalid_reason" in stats:
+            structural.append(stats["invalid_reason"])
+
+    stats_ok = stats is not None and "invalid_reason" not in stats
+    fail_ci = stats_ok and stats["ci_low"] >= RHO_BOUND - EPS
+
+    conditions = {}
+    if stats_ok:
+        conditions = {
+            "A and P1/P2 with no breach": breach_total == 0,
+            "CI within [-0.30, +0.30]":
+                stats["ci_low"] >= -RHO_BOUND - EPS and stats["ci_high"] <= RHO_BOUND + EPS,
+            "median H_between/L >= 0.90": med_between >= MED_BETWEEN_MIN - EPS,
+            "median within_mean >= 0.90": med_within >= MED_WITHIN_MIN - EPS,
+            "no within comparison below 0.50": min_within >= WITHIN_FLOOR - EPS,
+            "|median gap| <= 0.05": abs(med_between - med_within) <= MEDIAN_GAP_MAX + EPS,
+        }
+
+    if breach_total > 0 or fail_ci:
+        verdict = "FAIL"
+    elif structural or not stats_ok:
+        verdict = "INCONCLUSIVE"
+    elif all(conditions.values()):
+        verdict = "SUCCESS"
+    else:
+        verdict = "INCONCLUSIVE"
+
+    lines = ["PROTOCOL 004 ANALYSIS REPORT", "============================"]
+    lines.append(f"FIXED_PREFIX: {FIXED_PREFIX!r} (full displayed output compared)")
+    lines.append(f"Common displayed output length L: {pos['L']}")
+    lines.append("")
+    lines.append("Correctness tests (failures must be 0):")
+    for c in a_checks:
+        line = f"  {c['name']}: evaluated {c['n']}, failures {c['failures']}"
+        if c["failures"] == 0 and c["n"] > 0:
+            line += f" (95% upper bound on failure rate about {3.0 / c['n']:.6f})"
+        lines.append(line)
+    lines.append(f"  P1 round-trip failures in position test (of {N_PAIRS * 2 * REPEATS} calls): "
+                 f"{pos['roundtrip_failures']}")
+    lines.append(f"  P2 inputs with a repeated output among their 3 runs: {pos['duplicate_runs']}")
+    lines.append(f"  Total breaches: {breach_total}")
+    lines.append("")
+    if stats_ok:
+        lines += [
+            "Position test:",
+            f"  Total pairs: {len(pos['metrics'])}",
+            f"  Pairs with H>0: {stats['eligible']}",
+            f"  Median H_between/L: {med_between:.6f}",
+            f"  Median within_mean (control): {med_within:.6f}",
+            f"  Smallest within comparison: {min_within:.6f}",
+            f"  Spearman rho: {stats['rho']:.8f}",
+            f"  Bootstrap valid replicates: {stats['boot_valid']}",
+            f"  95% percentile CI: [{stats['ci_low']:.8f}, {stats['ci_high']:.8f}]",
+            f"  Permutation replicates: {PERMUTATION_REPLICATES}",
+            f"  Permutation exceedances: {stats['exceedances']}",
+            f"  Two-sided permutation p (not used in decision): {stats['p_value']:.8f}",
+            "",
+            "Success conditions:",
+        ]
+        for name, ok in conditions.items():
+            lines.append(f"  [{'x' if ok else ' '}] {name}")
+        lines.append(f"  FAIL condition: CI lower bound >= +0.30: {fail_ci}")
+    else:
+        lines.append("Position test statistics were not computed.")
+    if structural:
+        lines.append("")
+        lines.append(f"Problems found ({len(structural)}):")
+        for p in structural[:10]:
+            lines.append(f"  - {p}")
+        if len(structural) > 10:
+            lines.append(f"  ... and {len(structural) - 10} more")
+    lines += [
+        "",
+        f"Decision: {verdict}",
+        "",
+        "Interpretation boundary:",
+        "SUCCESS means only that no simple positional leakage was detected and the",
+        "checked correctness properties held on these samples, in this tested setup.",
+        "It does not establish that the encryption is secure. It does not cover",
+        "weakness of the room code, message-length leakage, the server,",
+        "implementation errors outside the tested paths, replay, timing, or any",
+        "attack not listed in the protocol.",
+    ]
+    REPORT_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(REPORT_FILE.read_text(encoding="utf-8"))
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in {"generate", "analyze"}:
+        print("Usage: python Protocol_004.py generate|analyze")
+        raise SystemExit(2)
+    if sys.argv[1] == "generate":
+        generate()
+    else:
+        analyze()
+
+
+if __name__ == "__main__":
+    main()
